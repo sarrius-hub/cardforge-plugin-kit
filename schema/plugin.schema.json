@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CardForge plugin.json",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "version",
+    "api"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "lower-case words joined with hyphens; must be the folder's name. Not one of: enabled, static, sources, install, safe-mode; not the id of a shipped or already added plugin."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "shown in Settings \u2192 Plugins"
+    },
+    "version": {
+      "type": [
+        "string",
+        "number"
+      ],
+      "minLength": 1,
+      "description": "any non-empty text or number"
+    },
+    "api": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1,
+      "description": "the plugin API version it needs; this CardForge offers 1, a larger number is refused"
+    },
+    "python": {
+      "type": "string",
+      "default": "plugin.py",
+      "description": "the file that defines register(api); inside the plugin folder, not under data/ or __pycache__/"
+    },
+    "scripts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\.js$"
+      },
+      "description": "front-end .js files under static/ (served at /api/plugins/<id>/static/<file> while the plugin is on)"
+    },
+    "styles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\.css$"
+      },
+      "description": "front-end .css files under static/"
+    },
+    "provides": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "plain English lines shown in Settings \u2192 Plugins, e.g. 'an image source: Apple TV'"
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "network",
+          "data-files",
+          "media-files",
+          "commands",
+          "app-settings",
+          "page"
+        ]
+      },
+      "description": "what the plugin says it needs. Declared, not enforced. network: Talks to other sites; data-files: Reads or writes CardForge's own data folder; media-files: Reads or writes your TV Shows, Backup or other mounted folders; commands: Runs programs on the computer; app-settings: Reads CardForge's connection keys and settings; page: Adds its own screens in the browser"
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+([_-][a-z0-9]+)*$"
+      },
+      "description": "the ids it gives api.card_profile, so a template that names one can say which plugin it needs while the plugin is not loaded"
+    },
+    "kinds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+([_-][a-z0-9]+)*$",
+        "not": {
+          "const": "style"
+        }
+      },
+      "description": "the ids it gives api.poster_kind (never 'style')"
+    }
+  },
+  "x-zip": {
+    "layout": "plugin.json either at the top of the zip, or inside the one folder that holds everything (the folder's name is ignored). Finder's __MACOSX, .DS_Store and ._ files are skipped.",
+    "refused": [
+      "a password",
+      "a link or any entry that is not a plain file or folder",
+      "a path that is absolute, has .., a backslash or a NUL",
+      "a top-level data/ folder (a plugin makes its own at run time)",
+      "compiled Python (__pycache__, .pyc, .pyo)",
+      "more than one top folder",
+      "a file beside the one top folder",
+      "a zip with no plugin.json",
+      "the same path twice"
+    ],
+    "limits": {
+      "zip_max_bytes": 20971520,
+      "unpacked_max_bytes": 62914560,
+      "entries_max": 500,
+      "manifest_max_bytes": 262144,
+      "validate_files_max": 200,
+      "validate_files_max_bytes": 2097152,
+      "api_version": 1
+    }
+  },
+  "x-reserved-route-first-parts": [
+    "enabled",
+    "static",
+    "review",
+    "trust",
+    "mark-templates"
+  ],
+  "x-reserved-plugin-ids": [
+    "enabled",
+    "static",
+    "sources",
+    "install",
+    "safe-mode"
+  ],
+  "x-core-source-ids": [
+    "z",
+    "tmdb",
+    "tvmaze",
+    "frame",
+    "upload",
+    "url",
+    "cache"
+  ],
+  "x-core-show-setting-names": [
+    "auto",
+    "auto_since",
+    "episodes",
+    "finished",
+    "image_choices",
+    "image_source",
+    "kind",
+    "links",
+    "logo_spots",
+    "mediux_folder",
+    "network",
+    "network_list",
+    "network_rule",
+    "network_used",
+    "no_titles",
+    "plex_title",
+    "plugin_notes",
+    "preferred_network",
+    "recipe",
+    "reset_at",
+    "season_letters",
+    "series",
+    "series_word",
+    "series_word_choice",
+    "sources",
+    "templates",
+    "three_lines",
+    "tip",
+    "title",
+    "tmdb_id",
+    "tmdb_info",
+    "tmdb_note",
+    "tmdb_resolved",
+    "tv_auto",
+    "tv_folder",
+    "tv_found",
+    "z_folder",
+    "z_guess"
+  ]
+}

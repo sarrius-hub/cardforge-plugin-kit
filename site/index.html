@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CardForge plugin guide</title>
+<style>
+  body { font: 16px/1.55 system-ui, sans-serif; max-width: 52rem; margin: 0 auto; padding: 1rem 16px 4rem; color: #1b1b1f; background: #fff; }
+  pre { overflow-x: auto; background: #f3f3f6; padding: .75rem; border-radius: 6px; }
+  code { font-size: .92em; }
+  a { color: #3b5bdb; }
+  @media (prefers-color-scheme: dark) { body { color: #e6e6ea; background: #15151a; } pre { background: #22222a; } a { color: #8fa8ff; } }
+</style>
+</head>
+<body>
+<p><a href="guide.md">guide.md</a> · <a href="plugin.schema.json">plugin.schema.json</a> · <a href="kit.json">kit.json</a></p>
+<div id="out">Loading the guide…</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script>
+fetch('guide.md').then(r => r.text()).then(t => {
+  const out = document.getElementById('out');
+  if (window.marked) out.innerHTML = marked.parse(t); else { const p = document.createElement('pre'); p.textContent = t; out.replaceChildren(p); }
+}).catch(() => { document.getElementById('out').textContent = 'The guide could not be loaded. Open guide.md directly.'; });
+</script>
+</body>
+</html>

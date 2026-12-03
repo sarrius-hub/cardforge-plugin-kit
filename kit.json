@@ -1,0 +1,10 @@
+{
+  "cardforge_version": "7777c52",
+  "zip_max_bytes": 20971520,
+  "unpacked_max_bytes": 62914560,
+  "entries_max": 500,
+  "manifest_max_bytes": 262144,
+  "validate_files_max": 200,
+  "validate_files_max_bytes": 2097152,
+  "api_version": 1
+}

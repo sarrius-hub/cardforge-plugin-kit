@@ -1,0 +1,21 @@
+name: Check a CardForge plugin
+description: Checks a CardForge plugin folder or .zip with CardForge's own plugin check. Nothing of the plugin is imported or run.
+inputs:
+  path:
+    description: The plugin folder (holding plugin.json) or a .zip of it, relative to the repository.
+    required: true
+  args:
+    description: Extra options for the check, such as --json.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - shell: bash
+      env:
+        CF_PATH: ${{ inputs.path }}
+        CF_ARGS: ${{ inputs.args }}
+      run: python3 "${{ github.action_path }}/validator/check_plugin.py" "$CF_PATH" $CF_ARGS

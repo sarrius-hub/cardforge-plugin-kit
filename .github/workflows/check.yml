@@ -1,0 +1,25 @@
+name: Check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The example plugin passes the validator
+        run: python3 validator/check_plugin.py examples/cbs --as-example
+      - name: A broken plugin is refused
+        run: |
+          mkdir -p /tmp/broken && echo '{"id": "x"}' > /tmp/broken/plugin.json
+          if python3 validator/check_plugin.py /tmp/broken --as-example; then echo "should have failed"; exit 1; fi
+      - name: Use the action from this repo
+        uses: ./
+        with:
+          path: examples/cbs
+          args: --as-example
