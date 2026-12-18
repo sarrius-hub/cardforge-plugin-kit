@@ -1,9 +1,12 @@
 """Plugins: optional add-ons that live in their own folder, so show- or site-specific code stays out of the core.
 
-A plugin is a folder with a plugin.json, in app/plugins/<id>/ (shipped in the image) or DATA_DIR/plugins/<id>/ (his own).
+A plugin is a folder with a plugin.json, in DATA_DIR/plugins/<id>/ (added by zip in Settings -> Plugins), or in app/plugins/<id>/ (shipped in the image; none at present: the
+streaming-site plugins are kept in the repo's external-plugins/ folder, outside the image, and are added like any other plugin).
     plugin.json  {"id": "kebab-case, the same as the folder name", "name": "...", "version": "1.0", "api": 1,
                   "python": "plugin.py" (optional), "scripts": ["x.js"], "styles": ["x.css"] (files under static/),
-                  "provides": ["an image source: Apple TV"] (plain English, shown in Settings -> Plugins),
+                  "provides": ["Finds episode pictures on Apple TV."] (plain English, shown in Settings -> Plugins),
+                  "changes": [{"version": "1.1", "items": ["a short line"]}] (optional, newest first; shown in Settings -> Plugins and, for every version
+                  newer than the installed one, when the plugin is replaced),
                   "profiles": ["card-profile-id"], "kinds": ["poster-kind-id"] (optional: the ids the plugin gives api.card_profile / api.poster_kind;
                   they let a template that names one say which plugin it needs while the plugin is not loaded (off, not reviewed,
                   safe mode, waiting for a restart). Only these lists are used for that; nothing is guessed. "style" is not a kind id.)}
@@ -57,9 +60,9 @@ CORE_SOURCE_IDS = ("z", "tmdb", "tvmaze", "frame", "upload", "url", "cache")
 # file. A plugin's `fields` may not use one (scripts/test_plugins.py checks this list against the real GET and PUT).
 CORE_SHOW_KEYS = frozenset((
     "series", "z_folder", "z_guess", "tv_folder", "tv_auto", "tv_found", "recipe", "templates", "tmdb_id", "tmdb_note", "no_titles", "three_lines",
-    "series_word", "season_letters", "series_word_choice", "plugin_notes", "mediux_folder", "plex_title", "kind", "finished", "auto", "network",
+    "series_word", "season_letters", "series_word_choice", "plugin_notes", "mediux_folder", "plex_title", "kind", "finished", "auto", "auto_scope", "auto_by_scope", "auto_why", "network",
     "network_list", "network_used", "network_rule", "sources", "links", "tip", "preferred_network", "image_source", "image_choices",
-    "auto_since", "episodes", "reset_at", "tmdb_resolved", "tmdb_info", "logo_spots", "title"))
+    "auto_since", "auto_scope_since", "episodes", "reset_at", "season_title_fonts", "season_title_fonts_on", "tmdb_resolved", "tmdb_info", "logo_spots", "title"))
 # What a plugin may say it needs (plugin.json "permissions"), each with the plain line the page shows. Declared by the plugin, not enforced:
 # a plugin is Python code with CardForge's own access, so this is only what it says about itself.
 PERMISSIONS = {
@@ -71,7 +74,7 @@ PERMISSIONS = {
     "page": "Adds its own screens in the browser",
 }
 HERE = os.path.dirname(os.path.abspath(__file__))
-RESERVED = ("enabled", "static", "review", "trust", "mark-templates")  # first path parts under /api/plugins/<id>/ that belong to the core: a plugin's router may not use them
+RESERVED = ("enabled", "static", "review", "trust", "mark-templates", "replace")  # first path parts under /api/plugins/<id>/ that belong to the core: a plugin's router may not use them
 NOT_AN_ID = ("enabled", "static", "sources", "install", "safe-mode")  # first path parts under /api/plugins/ that are not a plugin's: no plugin folder may use one as its id
 _ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _PART_ID = re.compile(r"^[a-z0-9]+([_-][a-z0-9]+)*$")  # a card profile's or poster kind's id (kept in a template's "profile" / "kind")
@@ -225,6 +228,24 @@ def set_enabled(pid: str, on: bool) -> None:
         _write_state(cur)
 
 
+def replaced(pid: str, sha256: str, old_version: str) -> bool:
+    """Plugin Replace (plugininstall.replace) calls this after the new files are in place: in ONE read-modify-write it records the new fingerprint as the
+    trusted one, switches the plugin OFF for good (a replaced plugin is never switched on by CardForge), forgets that the first-switch-on warning was shown
+    (the code is new), notes when and from which version, and whether the stored switch was on (was_on). Every other key of the entry stays. Answers was_on."""
+    _check_id(pid)
+    with _lock:
+        cur = _read_state()
+        e = dict(cur[pid]) if isinstance(cur.get(pid), dict) else {}
+        was_on = e.get("enabled") is True  # the stored setting, not whether it was loaded
+        e["enabled"] = False
+        e.pop("enabled_once", None)
+        e["trusted_sha256"], e["trusted_at"] = sha256, time.strftime("%Y-%m-%d %H:%M:%S")
+        e["replaced_at"], e["replaced_from"], e["was_on"] = time.strftime("%Y-%m-%d %H:%M:%S"), str(old_version)[:100], was_on
+        cur[pid] = e
+        _write_state(cur)
+    return was_on
+
+
 def forget(pid: str) -> None:
     """Drops one plugin's entry from plugins.json (when a plugin is removed); every other entry stays as it is. Nothing is written if it has none."""
     _check_id(pid)
@@ -320,6 +341,24 @@ class PluginAPI:
             psd_text_spec=psdimport._text_spec)
 
     @property
+    def frames(self):
+        """Pictures and numbers from an episode's video file (needs ffmpeg, Settings → Optional tools; ctx.video(season, episode) gives the file):
+          available() -> bool                       ffmpeg is there
+          duration(video) -> seconds
+          grab(video, t, width=None) -> file path   one frame at t seconds, a small JPEG when width is given (kept in the image cache) else a
+                                                    full size PNG; build a candidate for it with api.cand(id, str(t), label, thumb_path=grab(video, t, 320),
+                                                    frame=True, t=t): the core then cuts the chosen frame from the video, as it does for its own
+                                                    video frames. Such a candidate is never picked by Download images or Automatic cards.
+          gray(video, start, end, fps, width, crop=None) -> numpy uint8 array (n, h, w)
+                                                    the frames from start to end (seconds) at fps, greyscale, scaled to width pixels wide;
+                                                    crop = (top, bottom) as fractions of the height (0.7, 1.0 = the bottom 30%), applied before scaling.
+                                                    A span that would need more than about 200 MB raises ValueError.
+        Without ffmpeg, grab / gray / duration raise ffmpegtool.FFmpegMissing (a RuntimeError); test available() first. gray also raises a
+        RuntimeError when ffmpeg fails on the file (an unreadable video): never keep that as an "empty" answer."""
+        from . import ffmpegtool, sources
+        return types.SimpleNamespace(available=ffmpegtool.available, duration=sources.duration, grab=sources.grab, gray=sources.gray_frames)
+
+    @property
     def poster(self):
         """What a poster design needs to know about the core's posters:
           W, H                the poster's size in pixels (1000 x 1500)
@@ -331,7 +370,7 @@ class PluginAPI:
 
     def image_source(self, id: str, name: str, stills, order: int = 100, networks=(), titles=(), fields=None, url_field=None,
                      find_id=None, on_show=None, uses=None, tip: str = "", links=(), auto_add: bool = True, probe: bool = True,
-                     auto_order: int | None = None, relabel=None, note_fields: bool = True) -> None:
+                     auto_order: int | None = None, relabel=None, note_fields: bool = True, slow: bool = False) -> None:
         """Declares an image source: a place episode pictures come from. It appears in the show page's picture list under `name`
         (with the core-drawn tag "Plugin: <plugin name>"), in Download images and in Automatic cards, and only while the plugin is on.
 
@@ -340,8 +379,8 @@ class PluginAPI:
         stills    stills(ctx, season, episode, title) -> list of candidates built with api.cand(id, url, label, width, height), exactly
                   what the sources.py functions return. ctx is a SourceContext; episode is the first episode number, title the
                   Sonarr title. May raise: the core catches it and shows "<name>: <error>" under the pictures.
-        order     where it sits in the list: TMDB is 10 and TVmaze 90 (the core's two); the shipped site plugins use Apple TV 20, HBO Max 30,
-                  Paramount+ 40, Stan 50, Channel 4 60, Disney+ 70, BBC 80, CBS 100, Wikisimpsons 110 (a larger number comes later; ties go by id).
+        order     where it sits in the list: TMDB is 10 and TVmaze 90 (the core's two); the site plugins kept in external-plugins/ use Apple TV 20, HBO Max 30,
+                  Paramount+ 40, Stan 50, Channel 4 60, Disney+ 70, BBC 80, CBS 100, a plugin that takes frames from the video 106, Wikisimpsons 110 (a larger number comes later; ties go by id).
         networks  network names it belongs to (case-insensitive part of the name). For a name no row has yet, the network table gets a
                   new row (z, this source, tmdb, tvmaze, frame) carrying `tip` and `links`; for a name a row already has (made by the core or
                   by another plugin) the source is added to that row, before TMDB. A name can also be a dict, for a row that needs more:
@@ -369,6 +408,9 @@ class PluginAPI:
         note_fields  False: while the plugin is off, a filled-in setting alone does not make the show say "needs the plugin" (no plugin code
                   runs while it is off, so uses() can't be asked; a source whose uses() ignores its settings passes False).
         tip, links  the hint and links of the rows made for `networks` (links may hold {tmdb} and {<source id>} for the show's ids).
+        slow      True: the source reads the episode's video or is otherwise slow: the picture list shows the other pictures first and adds these
+                  when they are ready (GET .../candidates?part=fast, then ?part=slow). The page asks for the slow part only when a plugin source
+                  that is on is slow. A slow source should have auto_add=False when its pictures are not for Download images.
         auto_add  False: Download images does not add the source to a show's order by itself even if it is used.
         auto_order  where Download images puts it among the sources it adds by itself (smaller first, default = order).
         relabel   relabel(cand, width, height) -> the picture's label, called only for a probed source (probe True): first with (0, 0) before
@@ -428,7 +470,7 @@ class PluginAPI:
             "id": id, "name": name.strip(), "order": order, "networks": tuple(r["match"] for r in rows if r["listed"]), "rows": rows,
             "auto_order": order if auto_order is None else auto_order, "relabel": relabel, "titles": tuple(str(t) for t in titles),
             "fields": flds, "url_field": uf, "find_id": find_id, "on_show": on_show, "uses": uses, "note_fields": bool(note_fields), "stills": stills, "tip": str(tip),
-            "links": tuple(dict(l) for l in links), "auto_add": bool(auto_add), "probe": bool(probe)})
+            "links": tuple(dict(l) for l in links), "auto_add": bool(auto_add), "probe": bool(probe), "slow": bool(slow)})
 
     # ---- special card layouts and complete poster designs
     def card_profile(self, id: str, detect, render, natural_side=None, font_check: bool = False, layers: bool = True, stamp=None) -> None:
@@ -524,7 +566,10 @@ class SourceContext:
         network   the network in use, lower-case  homepage  TMDB's homepage address for the show, or ""
         tmdb      the show's TMDB id or None      id        find_id(ctx) once per context (None if the plugin has no find_id)
     keep(name, value) / kept(name): a value remembered in the show's own file (a looked-up id, with its time), so a slow look-up is
-    not repeated; names are the plugin's own (use a prefix that is the source id)."""
+    not repeated; names are the plugin's own (use a prefix that is the source id).
+    video(season, episode) -> the episode's video file on this machine, or None (no file yet, or the path can't be seen). It reads the
+    season's listing (Sonarr's answers are cached for 60 seconds) only when asked; a file that holds several episodes is the same
+    file for each of them. Use it with api.frames for a source that takes pictures from the video."""
 
     def __init__(self, sid: int, source: str, cfg: dict, series: dict, network: str = "", homepage: str = "", tmdb=None):
         self.sid, self.source, self.cfg, self.series = sid, source, cfg, series or {}
@@ -549,11 +594,25 @@ class SourceContext:
         cur[name] = value
         M.save_show_cfg(self.sid, cur)
 
+    def video(self, season: int, episode: int):
+        """The episode's video file path, or None. Reads the season's listing (cached by Sonarr's 60 second cache), nothing else."""
+        from . import main as M
+        hit = None
+        for e in M.season_episodes(self.sid, int(season)):
+            eps = e.get("episodes") or []
+            if eps and eps[0] == episode:
+                hit = e
+                break
+            if episode in eps and hit is None:
+                hit = e
+        v = (hit or {}).get("video")
+        return v if v and os.path.isfile(v) else None
+
 
 # ---------------------------------------------------------------- reading a plugin
 def _record(pid: str, path: str, where: str) -> dict:
     return {"id": pid, "dir": path, "where": where, "name": pid, "version": "", "api": None, "python": "plugin.py", "scripts": [],
-            "styles": [], "provides": [], "permissions": None, "profiles": [], "kinds": [], "error": "", "routers": [], "image_sources": [], "card_profiles": [], "poster_kinds": [], "module": None,
+            "styles": [], "provides": [], "changes": [], "permissions": None, "profiles": [], "kinds": [], "error": "", "routers": [], "image_sources": [], "card_profiles": [], "poster_kinds": [], "module": None,
             "held": "", "loaded": False}  # held: why an added plugin was not imported ("off", "safe", "unreviewed", "changed"); loaded: it was imported
 
 
@@ -590,6 +649,26 @@ def _str_list(m: dict, key: str, problems: list, suffix: str = "") -> list:
         if bad:
             problems.append(f'"{key}" holds {bad[0]!r}, which does not end in {suffix}')
     return [x.strip() for x in v]
+
+
+def _read_changes(m: dict, problems: list) -> list:
+    """plugin.json's optional "changes": [{"version": "1.1", "items": ["a short plain line", ...]}, ...], newest first. Shown in Settings -> Plugins and,
+    for every entry newer than the installed version, in the Replace dialog. Each version at most 30 lines of at most 300 characters; at most 100 entries."""
+    if "changes" not in m:
+        return []
+    v, out = m["changes"], []
+    ok = isinstance(v, list) and len(v) <= 100
+    for e in (v if ok else []):
+        ver, items = (e.get("version"), e.get("items")) if isinstance(e, dict) else (None, None)
+        if not (isinstance(ver, (str, int, float)) and not isinstance(ver, bool) and str(ver).strip() and isinstance(items, list) and 0 < len(items) <= 30
+                and all(isinstance(x, str) and x.strip() and len(x) <= 300 for x in items)):
+            ok = False
+            break
+        out.append({"version": str(ver).strip(), "items": [x.strip() for x in items]})
+    if not ok:
+        problems.append('"changes" must be a list of {"version": "1.1", "items": ["a short line", ...]}, at most 100 versions with 1 to 30 lines of up to 300 characters')
+        return []
+    return out
 
 
 def _read_permissions(m: dict, rec: dict, problems: list) -> None:
@@ -661,6 +740,7 @@ def _read_manifest(rec: dict) -> None:
                 problems.append(f'"{key}" lists {x!r} but static/{x} is not there')
         rec[key] = files
     rec["provides"] = _str_list(m, "provides", problems)
+    rec["changes"] = _read_changes(m, problems)
     _read_permissions(m, rec, problems)
     for key, field in (("profiles", "profiles"), ("kinds", "kinds")):
         ids = _str_list(m, key, problems)
@@ -847,7 +927,7 @@ def _safety_fields(r: dict, loaded: bool) -> dict:
 def _row(r: dict, loaded: bool) -> dict:
     added = r["where"] == "added"
     row = {"id": r["id"], "name": r["name"], "version": r["version"], "enabled": is_enabled(r["id"]) and (loaded or not added), "failed": bool(r["error"]),
-           "error": r["error"], "provides": list(r["provides"]), "permissions": r["permissions"],
+           "error": r["error"], "provides": list(r["provides"]), "changes": [dict(c) for c in r["changes"]], "permissions": r["permissions"],
            "permission_lines": None if r["permissions"] is None else [PERMISSIONS[x] for x in r["permissions"]],
            "scripts": list(r["scripts"]) if loaded or not added else [], "styles": list(r["styles"]) if loaded or not added else [],
            "used_by": [], "has_card_layout": bool(r["card_profiles"]), "installed_pending": False, "removable": added,  # used_by is filled in by info()
@@ -934,7 +1014,8 @@ def call(decl: dict, hook: str, ctx, default):
 def make_context(decl: dict, sid: int, info: dict, cfg: dict | None = None) -> SourceContext:
     """A SourceContext for a show from GET /api/show/{id}'s answer (info); cfg replaces info as ctx.cfg when given."""
     ser = info.get("series") or {}
-    ctx = SourceContext(sid, decl["id"], info if cfg is None else cfg, ser, info.get("network_used") or info.get("network") or ser.get("network") or "",
+    ctx = SourceContext(sid, decl["id"], info if cfg is None else cfg, ser, (info["network_used"] if "network_used" in info else info.get("network") or ser.get("network") or ""),  # "" = None was chosen as the preferred network
+                        
                         ser.get("homepage") or "", info.get("tmdb_id"))
     ctx._decl = decl
     return ctx
@@ -970,6 +1051,11 @@ def show_fields(cfg: dict) -> dict:
 def show_field_keys() -> list:
     """The settings keys PUT /api/show/{id} accepts on behalf of plugins that are on."""
     return [k for d in declared() for k in d["fields"]]
+
+
+def slow_ids() -> tuple:
+    """Source ids of plugins (that are on) declared slow=True: the picture list asks for these apart from the others."""
+    return tuple(d["id"] for d in declared() if d.get("slow"))
 
 
 def no_probe() -> tuple:
@@ -1041,7 +1127,7 @@ def panel() -> list:
     """What the show page needs from plugins' image sources (GET /api/plugins/sources): only plugins that are on."""
     return [{"id": d["id"], "name": d["name"], "plugin": d["plugin"], "plugin_name": d["plugin_name"], "order": d["order"],
              "networks": list(d["networks"]), "titles": list(d["titles"]), "fields": dict(d["fields"]), "url_field": d["url_field"],
-             "tip": d["tip"], "links": [dict(l) for l in d["links"]]} for d in declared()]
+             "tip": d["tip"], "links": [dict(l) for l in d["links"]], "slow": bool(d.get("slow"))} for d in declared()]
 
 
 def static_file(pid: str, rel: str) -> str | None:
@@ -1322,7 +1408,7 @@ def _down_sig():
 
 
 def down_plugins() -> list:
-    """[{"id", "name"}] of installed plugins (shipped or added, found by their plugin.json, so a plugin that was never imported counts) that declare
+    """[{"id", "name"}] of installed plugins (built in or added, found by their plugin.json, so a plugin that was never imported counts) that declare
     card `profiles` but are not running now: off, not reviewed or changed, safe mode, waiting for a restart or failing. [] for everyone who has no
     such plugin or whose plugin is running (so nothing below changes anything for them). Kept until the plugins folder, plugins.json or a plugin's
     state changes."""

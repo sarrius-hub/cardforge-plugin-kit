@@ -51,7 +51,7 @@ def _api_names() -> dict:
     api = _api_facts()
     cls = {n for n in dir(plugins.PluginAPI) if not n.startswith("_")}
     poster = [n for n in vars(api.poster) if not n.startswith("_")] + ["templates_dir"]  # templates_dir is a property of the class, the rest are set per instance
-    return {"api": sorted(cls | {"id", "dir", "assets_dir"}), "draw": sorted(vars(api.draw)), "poster": sorted(set(poster))}
+    return {"api": sorted(cls | {"id", "dir", "assets_dir"}), "draw": sorted(vars(api.draw)), "frames": sorted(vars(api.frames)), "poster": sorted(set(poster))}
 
 
 def _sig(fn) -> str:
@@ -85,7 +85,10 @@ def schema() -> dict:
             "python": {"type": "string", "default": "plugin.py", "description": "the file that defines register(api); inside the plugin folder, not under data/ or __pycache__/"},
             "scripts": {"type": "array", "items": {"type": "string", "pattern": "\\.js$"}, "description": "front-end .js files under static/ (served at /api/plugins/<id>/static/<file> while the plugin is on)"},
             "styles": {"type": "array", "items": {"type": "string", "pattern": "\\.css$"}, "description": "front-end .css files under static/"},
-            "provides": {**strs, "description": "plain English lines shown in Settings → Plugins, e.g. 'an image source: Apple TV'"},
+            "provides": {**strs, "description": "plain English lines shown in Settings → Plugins, e.g. 'Finds episode pictures on Apple TV.'"},
+            "changes": {"type": "array", "maxItems": 100, "items": {"type": "object", "required": ["version", "items"], "additionalProperties": False,
+                        "properties": {"version": {"type": ["string", "number"]}, "items": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}},
+                        "description": "optional, newest first: what each version changed, one short line each. Shown in Settings → Plugins and, for every version newer than the installed one, in the Replace dialog"},
             "permissions": {"type": "array", "items": {"enum": list(plugins.PERMISSIONS)},
                             "description": "what the plugin says it needs. Declared, not enforced. " + "; ".join(f"{k}: {v}" for k, v in plugins.PERMISSIONS.items())},
             "profiles": {"type": "array", "items": {"type": "string", "pattern": plugins._PART_ID.pattern},
@@ -126,11 +129,19 @@ def _shipped() -> list:
     return out
 
 
-def example_files(pid: str) -> dict | None:
-    """The text files (plugin.json, python, front-end) of a plugin that ships with CardForge; None when there is no such one. Never an added plugin."""
-    if not isinstance(pid, str) or not any(e["id"] == pid for e in _shipped()):
+def example_files(pid: str, root: str | None = None) -> dict | None:
+    """The text files (plugin.json, python, front-end) of a plugin that ships with CardForge; None when there is no such one. Never an added plugin.
+    `root` (the public plugin kit's export only) reads the folder `root/<pid>/` instead, for a plugin that no longer ships."""
+    if not isinstance(pid, str):
         return None
-    base = os.path.realpath(os.path.join(plugins.builtin_dir(), pid))
+    if root is not None:
+        if not plugins._ID.fullmatch(pid) or not os.path.isfile(os.path.join(root, pid, "plugin.json")):
+            return None
+        base = os.path.realpath(os.path.join(root, pid))
+    elif not any(e["id"] == pid for e in _shipped()):
+        return None
+    else:
+        base = os.path.realpath(os.path.join(plugins.builtin_dir(), pid))
     files = {}
     for root, dirs, names in os.walk(base):
         dirs[:] = sorted(d for d in dirs if d not in ("data", "__pycache__", "assets"))
@@ -149,6 +160,34 @@ def example_files(pid: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- the guide
+# Nothing ships in the image, so the guide carries its own small made-up image source (checked by scripts/test_plugindev.py: it must pass the validator)
+MINI_EXAMPLE = {
+    "plugin.json": json.dumps({"id": "example-site", "name": "Example site", "version": "1.0", "api": 1,
+                               "provides": ["Finds episode pictures on Example Site."],
+                               "changes": [{"version": "1.0", "items": ["First version."]}], "permissions": ["network"]}, indent=2) + "\n",
+    "plugin.py": '''"""A made-up image source: episode pictures from a made-up site, by the show's `example_slug` setting."""
+import httpx
+
+
+def register(api):
+    def stills(ctx, season, episode, title):
+        slug = ctx.cfg.get("example_slug")
+        if not slug:
+            return []
+        r = httpx.get(f"https://example.com/shows/{slug}/season/{season}.json", headers=api.UA, timeout=30)
+        r.raise_for_status()
+        out = []
+        for it in r.json().get("episodes", []):
+            if it.get("number") == episode and it.get("image"):
+                out.append(api.cand("examplesite", it["image"], "Example site: " + str(it.get("title", ""))))
+        return out
+
+    api.image_source("examplesite", "Example site", stills, order=120, fields={"example_slug": ""},
+                     uses=lambda ctx: bool(ctx.cfg.get("example_slug")), tip="Example site: set the show's slug.")
+''',
+}
+
+
 def _frontend_notes() -> str:
     """The comment block at the top of plugins.js (what a plugin's front-end file can call), as it stands."""
     p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "plugins.js")
@@ -164,7 +203,7 @@ def _frontend_notes() -> str:
     return "\n".join(lines[1:]).strip()
 
 
-def guide() -> str:
+def guide(example_root: str | None = None) -> str:
     n = _api_names()
     L = []
     add = L.append
@@ -192,7 +231,7 @@ def guide() -> str:
         "The review shows a code scan whose hints are compared with the declared list.\n")
     add("## Rules\n")
     add("- A plugin never imports CardForge's own modules (`app.*`); everything it may borrow is on `api`. It may import packages installed in CardForge's image "
-        "(the shipped plugins use `httpx`).\n"
+        "(the image-source plugins made so far use `httpx`).\n"
         "- `register(api)` runs once at start-up. A bad manifest, a newer `api` number, or an error in `register` marks the plugin as failed with that message; it never stops CardForge.\n"
         "- A plugin's hooks, routes and files only work while it is switched on.\n"
         f"- Routes added with `api.router(APIRouter)` appear at `/api/plugins/<id>/...`. A route may not start with: {', '.join(plugins.RESERVED)}.\n"
@@ -217,6 +256,9 @@ def guide() -> str:
     add("### `api.draw` (for card layouts and poster designs)\n")
     add(f"Members: {', '.join(f'`{x}`' for x in n['draw'])}.\n")
     add("```\n" + (inspect.getdoc(plugins.PluginAPI.draw.fget) or "") + "\n```\n")
+    add("### `api.frames` (pictures from an episode's video, with `ctx.video(season, episode)`)\n")
+    add(f"Members: {', '.join(f'`{x}`' for x in n['frames'])}.\n")
+    add("```\n" + (inspect.getdoc(plugins.PluginAPI.frames.fget) or "") + "\n```\n")
     add("### `api.poster`\n")
     add("```\n" + (inspect.getdoc(plugins.PluginAPI.poster.fget) or "") + "\n```\n")
     add("### `ctx` (what an image source's hooks receive)\n")
@@ -225,10 +267,21 @@ def guide() -> str:
     add("Files listed in `scripts` / `styles` load when the page opens, while the plugin is on. This is the comment block at the top of CardForge's `plugins.js`, as it stands:\n")
     add("```\n" + _frontend_notes() + "\n```\n")
     add("## A complete small plugin\n")
+    shipped = _shipped()
     ex = example_files("cbs") or {}
-    add("This is the shipped CBS plugin, an image source. It is one of the examples at `GET /api/plugin-dev/examples/<id>` (" + str(len(_shipped())) + " ship with CardForge: "
-        + ", ".join(f"`{e['id']}`" for e in _shipped()) + "). "
-        "There is no shipped example of `api.card_profile` or `api.poster_kind`; the docstrings above are the reference for those.\n")
+    if ex and shipped:
+        add("This is the shipped CBS plugin, an image source. It is one of the examples at `GET /api/plugin-dev/examples/<id>` (" + str(len(shipped)) + " ship with CardForge: "
+            + ", ".join(f"`{e['id']}`" for e in shipped) + "). ")
+    else:
+        ex = example_files("cbs", example_root) or {}
+        if ex:
+            add("This is the CBS plugin, an image source, kept as an example. CardForge itself ships no plugins: the image-source plugins for streaming sites are "
+                "separate zips that are added in Settings → Plugins.")
+        else:
+            ex = MINI_EXAMPLE
+            add("No plugins ship with CardForge, so `GET /api/plugin-dev/examples` lists none. This is a small made-up image source "
+                "instead; the docstrings above are the reference.")
+    add("There is no example of `api.card_profile` or `api.poster_kind`; the docstrings above are the reference for those.\n")
     for name, text in ex.items():
         add(f"`{name}`:\n\n```{'json' if name.endswith('.json') else 'python'}\n{text.rstrip()}\n```\n")
     add("## Limits of the check\n")
@@ -285,7 +338,7 @@ def _analyse(rel: str, tree: ast.AST, names: dict, rec: dict, errors: list, warn
             if node.attr not in names["api"]:
                 errors.append(f"{rel}:{node.lineno}: `{apiname}.{node.attr}` does not exist. `api` offers: {', '.join(names['api'])}.")
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name) and node.value.value.id == apiname:
-            which = names.get(node.value.attr) if node.value.attr in ("draw", "poster") else None
+            which = names.get(node.value.attr) if node.value.attr in ("draw", "poster", "frames") else None
             if which is not None and node.attr not in which:
                 errors.append(f"{rel}:{node.lineno}: `{apiname}.{node.value.attr}.{node.attr}` does not exist. It offers: {', '.join(which)}.")
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
@@ -355,8 +408,10 @@ def check(zip_path: str, stage: str) -> dict:
     except plugininstall.Refused as ex:
         errors.append(str(ex))
         return out
-    why = plugininstall.id_taken(pid, rec["name"])
-    if why:
+    kind, why = plugininstall.taken(pid, rec["name"])
+    if kind == "installed":  # Add plugin would refuse it, but Replace takes exactly this zip: a hint, not a failure
+        warnings.append(f"A plugin with the id {pid!r} is already installed, so Add plugin would refuse this zip. Use Replace (Settings → Plugins → Replace) to put it in its place.")
+    elif why:
         errors.append(why)
     names = _api_names()
     pyfile = plugins._safe_inside(folder, rec["python"])
@@ -394,6 +449,9 @@ def check(zip_path: str, stage: str) -> dict:
             pass
     if rec["permissions"] is None:
         warnings.append('plugin.json has no "permissions". Settings → Plugins will say it doesn\'t say what it needs; declare them (see the schema).')
+    if not rec.get("changes") or rec["changes"][0]["version"] != rec["version"]:
+        warnings.append('plugin.json has no "changes" entry for its version: Settings → Plugins and the Replace dialog have nothing to say about what this version changed. '
+                        'List newest first, e.g. {"version": "1.1", "items": ["a short line"]}.')
     if not rec["provides"]:
         warnings.append('plugin.json has no "provides": the plugin list has nothing to say about what it adds.')
     hints = pluginsafety.scan(folder, pid, rec["permissions"], bool(rec["scripts"] or rec["styles"]))
@@ -436,7 +494,7 @@ def api_plugin_dev():
         "endpoints": [
             {"method": "GET", "path": "/api/plugin-dev/guide", "returns": "Markdown guide built from the code"},
             {"method": "GET", "path": "/api/plugin-dev/schema", "returns": "JSON Schema for plugin.json, the zip rules, reserved names"},
-            {"method": "GET", "path": "/api/plugin-dev/examples", "returns": "the plugins that ship with CardForge"},
+            {"method": "GET", "path": "/api/plugin-dev/examples", "returns": "the plugins that ship with CardForge (none at present)"},
             {"method": "GET", "path": "/api/plugin-dev/examples/{id}", "returns": "one shipped plugin's source files"},
             {"method": "POST", "path": "/api/plugin-dev/validate", "body": "a plugin .zip (Content-Type: application/zip)", "needs": "X-CardForge: 1"},
             {"method": "POST", "path": "/api/plugin-dev/validate-files", "body": {"files": {"plugin.json": "text", "plugin.py": "text"}}, "needs": "X-CardForge: 1"},

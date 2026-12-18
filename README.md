@@ -37,14 +37,14 @@ Needs Python 3.10 or newer and nothing else. It is CardForge's own check, copied
 | `docs/guide.md` | The plugin guide, written from CardForge's code |
 | `schema/plugin.schema.json` | JSON Schema for `plugin.json` |
 | `kit.json` | The plugin API version, size limits and which CardForge version this came from |
-| `examples/cbs/` | A small shipped plugin (an image source) |
+| `examples/cbs/` | A small example plugin (an image source) |
 | `validator/` | The checker |
 | `action.yml` | The GitHub Action |
 | `site/` | The page published on GitHub Pages |
 
 ## Kept up to date
 
-These files are generated from CardForge's own code (`scripts/export_plugin_kit.py`), so they are replaced as a whole with each CardForge change that touches the plugin API. Do not edit them by hand. Generated from CardForge 7777c52, plugin API 1.
+These files are generated from CardForge's own code (`scripts/export_plugin_kit.py`), so they are replaced as a whole with each CardForge change that touches the plugin API. Do not edit them by hand. Generated from CardForge 186f0e3, plugin API 1.
 
 ## Licence
 

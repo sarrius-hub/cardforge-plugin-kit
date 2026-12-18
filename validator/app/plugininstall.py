@@ -7,6 +7,10 @@ the same manifest check the loader uses (plugins._read_manifest), and only then 
 refusal, or any other failure, the temporary folder is removed and nothing else on disk has changed. Plugins are read at start-up only,
 so an added plugin starts after CardForge restarts (plugins.info() lists it as installed_pending until then); nothing is loaded here.
 It is added OFF, with its fingerprint (pluginsafety.fingerprint) saved in plugins.json as the one it is trusted at; he switches it on later.
+
+Replace (Settings -> Plugins -> Replace) puts a new zip in place of an ADDED plugin of the same id. It deletes nothing: the old folder is moved to
+DATA_DIR/backups/plugin-<id>-<old version>-<UTC date time>/ and stays there. The plugin's own data/ folder is copied into the new one, the new copy
+is switched OFF and trusted at its own fingerprint, and it starts only after he switches it on and restarts (the same rules as a fresh add).
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 import zipfile
 
 from . import activitylog, plugins, pluginsafety, settings
@@ -225,14 +230,19 @@ def check_zip(zip_path: str, stage: str) -> tuple:
     return folder, pid, rec
 
 
-def id_taken(pid: str, name: str) -> str:
-    """Why this id can't be added, in plain words, or "" when it is free (a plugin that comes with CardForge, or one already added, has it)."""
+def taken(pid: str, name: str) -> tuple:
+    """("built-in" | "installed" | "", why in plain words): whether this id can't be added, and which way."""
     dest = os.path.join(plugins.user_dir(), pid)
     if os.path.isdir(os.path.join(plugins.builtin_dir(), pid)) or (plugins.get(pid) or {}).get("where") == "built in":
-        return f"Not added. {name} uses the id {pid!r}, which a plugin that comes with CardForge already has."
+        return "built-in", f"Not added. {name} uses the id {pid!r}, which a plugin that comes with CardForge already has."
     if os.path.lexists(dest) or (plugins.get(pid) is not None):
-        return f"Not added. A plugin with the id {pid!r} is already installed. To replace it, remove it first (Settings → Plugins → Remove), then add this one."
-    return ""
+        return "installed", f"Not added. A plugin with the id {pid!r} is already installed. To put this one in its place, use Replace (Settings \u2192 Plugins \u2192 Replace)."
+    return "", ""
+
+
+def id_taken(pid: str, name: str) -> str:
+    """Why this id can't be added, in plain words, or "" when it is free (a plugin that comes with CardForge, or one already added, has it)."""
+    return taken(pid, name)[1]
 
 
 def install(zip_path: str, stage: str) -> dict:
@@ -291,3 +301,187 @@ def remove(pid: str) -> dict:
         drop(gone)
     activitylog.add("activity", f"Plugin {name} ({pid}) was removed.")
     return {"id": pid, "name": name}
+
+
+# ---------------------------------------------------------------- putting a new zip in place of an added plugin
+BACKUPS = "backups"
+
+
+def compare_versions(old, new) -> str:
+    """"newer", "same", "older" or "unknown" (new compared with old). Only plain numbered versions are compared: "+build" is dropped, the rest is split on "."
+    and "-", and when every part of both is a whole number the shorter one is padded with zeros ("1.2" and "1.2.0" are the same). Anything else is "unknown"."""
+    def nums(v):
+        if not isinstance(v, str) or not v.strip() or len(v) > 100:
+            return None
+        ps = re.split(r"[.-]", v.strip().split("+")[0])
+        return [int(p) for p in ps] if all(re.fullmatch(r"[0-9]+", p) for p in ps) else None
+    a, b = nums(old), nums(new)
+    if a is None or b is None:
+        return "unknown"
+    n = max(len(a), len(b))
+    a, b = tuple(a + [0] * (n - len(a))), tuple(b + [0] * (n - len(b)))
+    return "newer" if b > a else ("older" if b < a else "same")
+
+
+def _safe_version(v) -> str:
+    """An old version as a piece of a folder name: only letters, digits, dot, dash and underscore, at most 40 characters, no "..", else "unknown"."""
+    if not isinstance(v, str):
+        return "unknown"
+    t = re.sub(r"[^A-Za-z0-9._-]", "_", v.strip())[:40]
+    return t if t and ".." not in t else "unknown"
+
+
+def _installed(pid: str) -> str:
+    """The folder of an ADDED plugin: a real folder (not a link) directly in DATA_DIR/plugins. Found by the folder alone, not by plugins.find(), so one whose
+    plugin.json can't be read can still be replaced. Raises Refused otherwise."""
+    if not isinstance(pid, str) or not plugins._ID.fullmatch(pid):
+        raise Refused("That is not a plugin name.")
+    if os.path.isdir(os.path.join(plugins.builtin_dir(), pid)) or (plugins.get(pid) or {}).get("where") == "built in":
+        raise Refused("That plugin comes with CardForge, so it can't be replaced. Switch it off instead.")
+    base = os.path.realpath(plugins.user_dir())
+    path = os.path.join(plugins.user_dir(), pid)
+    if os.path.islink(path) or not os.path.isdir(path) or os.path.realpath(path) != os.path.join(base, pid):
+        if os.path.lexists(path):
+            raise Refused("That plugin's folder is a link, not a folder, so CardForge will not replace it. Replace it by hand.")
+        raise Refused("No such plugin has been added. Use Add plugin instead.", 404)
+    return path
+
+
+def _old_manifest(path: str) -> tuple:
+    """(name, version) from the installed folder's plugin.json; (None, None) for what can't be read. The text is untrusted."""
+    try:
+        mp = os.path.join(path, "plugin.json")
+        if os.path.islink(mp) or os.path.getsize(mp) > MAX_MANIFEST:
+            return None, None
+        with open(mp, encoding="utf-8") as f:
+            m = json.load(f)
+        if not isinstance(m, dict):
+            return None, None
+        v = m.get("version")
+        ok = isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip()
+        n = m.get("name")
+        return (n.strip() if isinstance(n, str) and n.strip() else None), (str(v).strip() if ok else None)
+    except (OSError, ValueError, RecursionError):
+        return None, None
+
+
+def _backup_root(path: str, create: bool) -> str:
+    """DATA_DIR/backups, which must be usable and on the same disk as the plugin folder (a rename can't cross disks). create=False (the dry run)
+    changes nothing. Raises Refused in plain words."""
+    root = os.path.join(settings.DATA, BACKUPS)
+    if os.path.islink(root) or (os.path.lexists(root) and not os.path.isdir(root)):
+        raise Refused("CardForge's backups folder can't be used (it is not a plain folder), so nothing was replaced.", 500)
+    probe = root
+    while not os.path.exists(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    try:
+        if create:
+            os.makedirs(root, exist_ok=True)
+            probe = root
+        if not os.access(probe, os.W_OK | os.X_OK):
+            raise Refused("CardForge's backups folder can't be written to, so nothing was replaced.", 500)
+        if os.stat(probe).st_dev != os.stat(path).st_dev:
+            raise Refused("CardForge's backups folder is on another disk than the plugins folder, so the old copy can't be moved there. Nothing was replaced.", 500)
+    except OSError as ex:
+        raise Refused(f"CardForge's backups folder can't be used ({ex.__class__.__name__}), so nothing was replaced.", 500)
+    return root
+
+
+def _new_backup(root: str, pid: str, version: str) -> str:
+    base = f"plugin-{pid}-{_safe_version(version)}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
+    for n in range(1000):  # a folder that exists is never reused: the next free suffix
+        back = os.path.join(root, base if n == 0 else f"{base}-{n}")
+        try:
+            os.mkdir(back)
+            return back
+        except FileExistsError:
+            continue
+        except OSError as ex:
+            raise Refused(f"The backup folder could not be made ({ex.__class__.__name__}), so nothing was replaced.", 500)
+    raise Refused("No free backup folder name was found, so nothing was replaced.", 500)
+
+
+def _put_back(pid: str, rec) -> None:
+    if rec is not None:
+        with plugins._lock:
+            plugins._plugins[pid] = rec
+
+
+def replace(zip_path: str, stage: str, pid: str, confirm: bool = False, expect=None, dry: bool = False) -> dict:
+    """Puts the plugin in the zip in place of the ADDED plugin `pid`. Deletes nothing: the old folder is moved into DATA_DIR/backups/.
+    dry=True only checks and answers {id, name, old_version, new_version, relation, old_fingerprint, was_on, used_by_count, changes (the zip's plugin.json entries newer than the installed version)}; nothing changes.
+    A real call needs `expect` (the old_fingerprint the dry run gave: refused with 409 if the installed files are no longer those) and `confirm`
+    unless the zip is a newer version. Raises Refused with nothing changed (an old folder put back if the second move failed). Everything is checked
+    again inside the lock, which is taken before plugins._lock (as remove does)."""
+    with _lock:
+        path = _installed(pid)
+        folder, zid, rec = check_zip(zip_path, stage)
+        if zid != pid:
+            raise Refused(f"That zip is for the plugin {zid!r}, not {pid!r}, so nothing was replaced.")
+        old_name, old_version = _old_manifest(path)
+        relation = compare_versions(old_version, rec["version"])
+        old_fp = pluginsafety.fingerprint(path, fresh=True)
+        root = _backup_root(path, create=False)
+        if dry:
+            return {"id": pid, "name": rec["name"], "old_version": old_version, "new_version": rec["version"], "relation": relation,
+                    "old_fingerprint": old_fp, "was_on": plugins._entry(pid).get("enabled") is True, "used_by_count": len(plugins.used_by().get(pid, [])),
+                    "changes": [c for c in rec.get("changes", []) if compare_versions(old_version, c["version"]) == "newer"]}
+        if not isinstance(expect, str) or not expect:
+            raise Refused("Check the zip first (Replace asks CardForge what it would do before it changes anything).")
+        if expect != old_fp:
+            raise Refused("The installed plugin's files are not the ones that were checked (they changed). Start Replace again.", 409)
+        if relation != "newer" and not confirm:
+            raise Refused(f"That zip's version is not newer than the installed one (it is {relation}), so it was not replaced unless you confirm.", 409)
+        old_data, new_data = os.path.join(path, "data"), os.path.join(folder, "data")
+        if os.path.lexists(old_data):
+            if os.path.islink(old_data) or not os.path.isdir(old_data):
+                raise Refused("The installed plugin's data is a link or not a folder, so CardForge won't copy it. Nothing was replaced.")
+            try:  # the plugin's own files go with it; links inside are copied as links, never followed
+                shutil.copytree(old_data, new_data, symlinks=True)
+            except (OSError, shutil.Error) as ex:
+                raise Refused(f"The plugin's own data could not be copied ({ex.__class__.__name__}), so nothing was replaced.", 500)
+        new_fp = pluginsafety.fingerprint(folder, fresh=True)
+        made_root = not os.path.isdir(root)
+        root = _backup_root(path, create=True)
+        back = _new_backup(root, pid, old_version)
+
+        def undo_dirs():
+            try:
+                os.rmdir(back)  # empty (never rmtree)
+                if made_root:
+                    os.rmdir(root)
+            except OSError:
+                pass
+        saved = plugins._plugins.get(pid)
+        plugins.unload(pid)  # first: the loaded record points at the folder that is about to be moved
+        moved = os.path.join(back, pid)
+        try:
+            os.rename(path, moved)
+        except OSError as ex:
+            _put_back(pid, saved)
+            undo_dirs()
+            raise Refused(f"The old copy could not be moved to the backups folder ({ex.__class__.__name__}), so nothing was replaced.", 500)
+        try:
+            os.rename(folder, path)
+        except OSError as ex:
+            try:
+                os.rename(moved, path)
+            except OSError:
+                activitylog.add("errors", f"Replacing plugin {pid} failed and the old copy could not be moved back. It is in {back}; move it back to {path} by hand.", "error")
+                raise Refused(f"The new plugin could not be put in place, and the old copy could not be moved back. It is safe in {back}.", 500)
+            _put_back(pid, saved)
+            undo_dirs()
+            raise Refused(f"The new plugin could not be put in place ({ex.__class__.__name__}), so nothing was replaced.", 500)
+        try:  # a replaced plugin is never switched on here; this also records its new fingerprint
+            was_on = plugins.replaced(pid, new_fp, old_version or "unknown")
+        except OSError as ex:
+            activitylog.add("errors", f"Plugin {rec['name']} ({pid}) was replaced, but plugins.json could not be written ({ex.__class__.__name__}); it will ask to be reviewed.", "error")
+            raise Refused(f"The plugin was replaced (the old copy is in {back}), but its settings could not be saved ({ex.__class__.__name__}). It will ask to be reviewed.", 500)
+    activitylog.add("activity", f"Plugin {rec['name']} ({pid}) was replaced: version {old_version or 'unknown'} to {rec['version']}. It is switched off until you switch it on, and starts after CardForge restarts. The old copy is in backups/{os.path.basename(back)}.")
+    used = len(plugins.used_by().get(pid, []))
+    msg = (f"Replaced {rec['name']} (version {old_version or 'unknown'} to {rec['version']}). It is switched OFF: switch it on in Settings \u2192 Plugins and restart CardForge. "
+           f"The old copy is kept in backups/{os.path.basename(back)}. Reload the page so the old plugin's screens go away. Replace does not fetch updates.")
+    if was_on or used:
+        msg += (" Until it is switched on and CardForge has restarted, cards and posters whose templates need it are blocked, and if its plugin.json says it draws card layouts, Automatic cards in \"save\" mode stop.")
+    return {"ok": True, "id": pid, "name": rec["name"], "old_version": old_version, "new_version": rec["version"], "was_on": was_on,
+            "backup": f"backups/{os.path.basename(back)}", "restart": True, "message": msg}

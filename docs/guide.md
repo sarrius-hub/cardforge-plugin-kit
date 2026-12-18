@@ -27,7 +27,8 @@ CardForge makes TV episode title cards and posters. A plugin adds to it without 
 - `python`: the file that defines register(api); inside the plugin folder, not under data/ or __pycache__/
 - `scripts`: front-end .js files under static/ (served at /api/plugins/<id>/static/<file> while the plugin is on)
 - `styles`: front-end .css files under static/
-- `provides`: plain English lines shown in Settings → Plugins, e.g. 'an image source: Apple TV'
+- `provides`: plain English lines shown in Settings → Plugins, e.g. 'Finds episode pictures on Apple TV.'
+- `changes`: optional, newest first: what each version changed, one short line each. Shown in Settings → Plugins and, for every version newer than the installed one, in the Replace dialog
 - `permissions`: what the plugin says it needs. Declared, not enforced. network: Talks to other sites; data-files: Reads or writes CardForge's own data folder; media-files: Reads or writes your TV Shows, Backup or other mounted folders; commands: Runs programs on the computer; app-settings: Reads CardForge's connection keys and settings; page: Adds its own screens in the browser
 - `profiles`: the ids it gives api.card_profile, so a template that names one can say which plugin it needs while the plugin is not loaded
 - `kinds`: the ids it gives api.poster_kind (never 'style')
@@ -36,19 +37,19 @@ Permissions are the names `network`, `data-files`, `media-files`, `commands`, `a
 
 ## Rules
 
-- A plugin never imports CardForge's own modules (`app.*`); everything it may borrow is on `api`. It may import packages installed in CardForge's image (the shipped plugins use `httpx`).
+- A plugin never imports CardForge's own modules (`app.*`); everything it may borrow is on `api`. It may import packages installed in CardForge's image (the image-source plugins made so far use `httpx`).
 - `register(api)` runs once at start-up. A bad manifest, a newer `api` number, or an error in `register` marks the plugin as failed with that message; it never stops CardForge.
 - A plugin's hooks, routes and files only work while it is switched on.
-- Routes added with `api.router(APIRouter)` appear at `/api/plugins/<id>/...`. A route may not start with: enabled, static, review, trust, mark-templates.
+- Routes added with `api.router(APIRouter)` appear at `/api/plugins/<id>/...`. A route may not start with: enabled, static, review, trust, mark-templates, replace.
 - The folder id may not be: enabled, static, sources, install, safe-mode, nor the id of a plugin that ships with CardForge or is already added.
-- An image source id is lower-case letters and digits and may not be one of z, tmdb, tvmaze, frame, upload, url, cache. A show setting name a plugin owns (`fields`, a `url_field` key) may not be one the core uses, nor one another source declared. Core names: `auto`, `auto_since`, `episodes`, `finished`, `image_choices`, `image_source`, `kind`, `links`, `logo_spots`, `mediux_folder`, `network`, `network_list`, `network_rule`, `network_used`, `no_titles`, `plex_title`, `plugin_notes`, `preferred_network`, `recipe`, `reset_at`, `season_letters`, `series`, `series_word`, `series_word_choice`, `sources`, `templates`, `three_lines`, `tip`, `title`, `tmdb_id`, `tmdb_info`, `tmdb_note`, `tmdb_resolved`, `tv_auto`, `tv_folder`, `tv_found`, `z_folder`, `z_guess`.
+- An image source id is lower-case letters and digits and may not be one of z, tmdb, tvmaze, frame, upload, url, cache. A show setting name a plugin owns (`fields`, a `url_field` key) may not be one the core uses, nor one another source declared. Core names: `auto`, `auto_by_scope`, `auto_scope`, `auto_scope_since`, `auto_since`, `auto_why`, `episodes`, `finished`, `image_choices`, `image_source`, `kind`, `links`, `logo_spots`, `mediux_folder`, `network`, `network_list`, `network_rule`, `network_used`, `no_titles`, `plex_title`, `plugin_notes`, `preferred_network`, `recipe`, `reset_at`, `season_letters`, `season_title_fonts`, `season_title_fonts_on`, `series`, `series_word`, `series_word_choice`, `sources`, `templates`, `three_lines`, `tip`, `title`, `tmdb_id`, `tmdb_info`, `tmdb_note`, `tmdb_resolved`, `tv_auto`, `tv_folder`, `tv_found`, `z_folder`, `z_guess`.
 - Show- or site-specific code belongs in a plugin, never in the core.
 - An added plugin keeps its own files in `api.data_dir`; do not put a `data/` folder, compiled Python or `__pycache__` in the zip.
 - Zip limits: 20 MB zip, 60 MB unpacked, at most 500 entries, forward slashes only, no links, no password.
 
 ## What `api` offers (`register(api)`)
 
-Names: `api.UA`, `api.assets_dir`, `api.cand`, `api.card_profile`, `api.data_dir`, `api.dir`, `api.draw`, `api.id`, `api.image_source`, `api.lookup_dir`, `api.norm`, `api.poster`, `api.poster_kind`, `api.router`, `api.slugify`.
+Names: `api.UA`, `api.assets_dir`, `api.cand`, `api.card_profile`, `api.data_dir`, `api.dir`, `api.draw`, `api.frames`, `api.id`, `api.image_source`, `api.lookup_dir`, `api.norm`, `api.poster`, `api.poster_kind`, `api.router`, `api.slugify`.
 
 ### `api.router(router: 'APIRouter') -> 'None'`
 
@@ -56,7 +57,7 @@ Names: `api.UA`, `api.assets_dir`, `api.cand`, `api.card_profile`, `api.data_dir
 Adds routes, reachable at /api/plugins/<id>/... only while the plugin is on.
 ```
 
-### `api.image_source(id: 'str', name: 'str', stills, order: 'int' = 100, networks=(), titles=(), fields=None, url_field=None, find_id=None, on_show=None, uses=None, tip: 'str' = '', links=(), auto_add: 'bool' = True, probe: 'bool' = True, auto_order: 'int | None' = None, relabel=None, note_fields: 'bool' = True) -> 'None'`
+### `api.image_source(id: 'str', name: 'str', stills, order: 'int' = 100, networks=(), titles=(), fields=None, url_field=None, find_id=None, on_show=None, uses=None, tip: 'str' = '', links=(), auto_add: 'bool' = True, probe: 'bool' = True, auto_order: 'int | None' = None, relabel=None, note_fields: 'bool' = True, slow: 'bool' = False) -> 'None'`
 
 ```
 Declares an image source: a place episode pictures come from. It appears in the show page's picture list under `name`
@@ -67,8 +68,8 @@ name      what the picture list and Automatic cards call it ("Example TV").
 stills    stills(ctx, season, episode, title) -> list of candidates built with api.cand(id, url, label, width, height), exactly
           what the sources.py functions return. ctx is a SourceContext; episode is the first episode number, title the
           Sonarr title. May raise: the core catches it and shows "<name>: <error>" under the pictures.
-order     where it sits in the list: TMDB is 10 and TVmaze 90 (the core's two); the shipped site plugins use Apple TV 20, HBO Max 30,
-          Paramount+ 40, Stan 50, Channel 4 60, Disney+ 70, BBC 80, CBS 100, Wikisimpsons 110 (a larger number comes later; ties go by id).
+order     where it sits in the list: TMDB is 10 and TVmaze 90 (the core's two); the site plugins kept in external-plugins/ use Apple TV 20, HBO Max 30,
+          Paramount+ 40, Stan 50, Channel 4 60, Disney+ 70, BBC 80, CBS 100, a plugin that takes frames from the video 106, Wikisimpsons 110 (a larger number comes later; ties go by id).
 networks  network names it belongs to (case-insensitive part of the name). For a name no row has yet, the network table gets a
           new row (z, this source, tmdb, tvmaze, frame) carrying `tip` and `links`; for a name a row already has (made by the core or
           by another plugin) the source is added to that row, before TMDB. A name can also be a dict, for a row that needs more:
@@ -96,6 +97,9 @@ uses      uses(ctx) -> bool: should this source be tried for the show? Default: 
 note_fields  False: while the plugin is off, a filled-in setting alone does not make the show say "needs the plugin" (no plugin code
           runs while it is off, so uses() can't be asked; a source whose uses() ignores its settings passes False).
 tip, links  the hint and links of the rows made for `networks` (links may hold {tmdb} and {<source id>} for the show's ids).
+slow      True: the source reads the episode's video or is otherwise slow: the picture list shows the other pictures first and adds these
+          when they are ready (GET .../candidates?part=fast, then ?part=slow). The page asks for the slow part only when a plugin source
+          that is on is slow. A slow source should have auto_add=False when its pictures are not for Download images.
 auto_add  False: Download images does not add the source to a show's order by itself even if it is used.
 auto_order  where Download images puts it among the sources it adds by itself (smaller first, default = order).
 relabel   relabel(cand, width, height) -> the picture's label, called only for a probed source (probe True): first with (0, 0) before
@@ -207,6 +211,26 @@ exactly like the core's text. Names and signatures as in render.py (and psdimpor
   psd_text_spec(layer) -> dict                    the font, size, tracking and colour of a psd_tools text layer
 ```
 
+### `api.frames` (pictures from an episode's video, with `ctx.video(season, episode)`)
+
+Members: `available`, `duration`, `grab`, `gray`.
+
+```
+Pictures and numbers from an episode's video file (needs ffmpeg, Settings → Optional tools; ctx.video(season, episode) gives the file):
+  available() -> bool                       ffmpeg is there
+  duration(video) -> seconds
+  grab(video, t, width=None) -> file path   one frame at t seconds, a small JPEG when width is given (kept in the image cache) else a
+                                            full size PNG; build a candidate for it with api.cand(id, str(t), label, thumb_path=grab(video, t, 320),
+                                            frame=True, t=t): the core then cuts the chosen frame from the video, as it does for its own
+                                            video frames. Such a candidate is never picked by Download images or Automatic cards.
+  gray(video, start, end, fps, width, crop=None) -> numpy uint8 array (n, h, w)
+                                            the frames from start to end (seconds) at fps, greyscale, scaled to width pixels wide;
+                                            crop = (top, bottom) as fractions of the height (0.7, 1.0 = the bottom 30%), applied before scaling.
+                                            A span that would need more than about 200 MB raises ValueError.
+Without ffmpeg, grab / gray / duration raise ffmpegtool.FFmpegMissing (a RuntimeError); test available() first. gray also raises a
+RuntimeError when ffmpeg fails on the file (an unreadable video): never keep that as an "empty" answer.
+```
+
 ### `api.poster`
 
 ```
@@ -228,6 +252,9 @@ What a source's hooks (find_id, on_show, uses, stills) receive: one show, as the
     tmdb      the show's TMDB id or None      id        find_id(ctx) once per context (None if the plugin has no find_id)
 keep(name, value) / kept(name): a value remembered in the show's own file (a looked-up id, with its time), so a slow look-up is
 not repeated; names are the plugin's own (use a prefix that is the source id).
+video(season, episode) -> the episode's video file on this machine, or None (no file yet, or the path can't be seen). It reads the
+season's listing (Sonarr's answers are cached for 60 seconds) only when asked; a file that holds several episodes is the same
+file for each of them. Use it with api.frames for a source that takes pictures from the video.
 ```
 
 ## Front end (optional)
@@ -271,7 +298,8 @@ api, isTpl, key, poster (the poster's data), fontSel(obj), colour(label, obj, ke
 
 ## A complete small plugin
 
-This is the shipped CBS plugin, an image source. It is one of the examples at `GET /api/plugin-dev/examples/<id>` (9 ship with CardForge: `appletv`, `bbc`, `cbs`, `channel4`, `disney`, `hbomax`, `paramount`, `stan`, `wikisimpsons`). There is no shipped example of `api.card_profile` or `api.poster_kind`; the docstrings above are the reference for those.
+This is the CBS plugin, an image source, kept as an example. CardForge itself ships no plugins: the image-source plugins for streaming sites are separate zips that are added in Settings → Plugins.
+There is no example of `api.card_profile` or `api.poster_kind`; the docstrings above are the reference for those.
 
 `plugin.json`:
 
@@ -281,8 +309,20 @@ This is the shipped CBS plugin, an image source. It is one of the examples at `G
   "name": "CBS",
   "version": "1.0",
   "api": 1,
-  "provides": ["an image source: CBS"],
-  "permissions": ["network"]
+  "provides": [
+    "Finds episode pictures on CBS."
+  ],
+  "changes": [
+    {
+      "version": "1.0",
+      "items": [
+        "First version."
+      ]
+    }
+  ],
+  "permissions": [
+    "network"
+  ]
 }
 ```
 

@@ -61,7 +61,38 @@
         "type": "string",
         "minLength": 1
       },
-      "description": "plain English lines shown in Settings \u2192 Plugins, e.g. 'an image source: Apple TV'"
+      "description": "plain English lines shown in Settings \u2192 Plugins, e.g. 'Finds episode pictures on Apple TV.'"
+    },
+    "changes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": [
+          "version",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 30,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            }
+          }
+        }
+      },
+      "description": "optional, newest first: what each version changed, one short line each. Shown in Settings \u2192 Plugins and, for every version newer than the installed one, in the Replace dialog"
     },
     "permissions": {
       "type": "array",
@@ -125,7 +156,8 @@
     "static",
     "review",
     "trust",
-    "mark-templates"
+    "mark-templates",
+    "replace"
   ],
   "x-reserved-plugin-ids": [
     "enabled",
@@ -145,7 +177,11 @@
   ],
   "x-core-show-setting-names": [
     "auto",
+    "auto_by_scope",
+    "auto_scope",
+    "auto_scope_since",
     "auto_since",
+    "auto_why",
     "episodes",
     "finished",
     "image_choices",
@@ -165,6 +201,8 @@
     "recipe",
     "reset_at",
     "season_letters",
+    "season_title_fonts",
+    "season_title_fonts_on",
     "series",
     "series_word",
     "series_word_choice",

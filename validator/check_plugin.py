@@ -14,8 +14,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "stubs"))   # fastapi, starlette stand-ins
 sys.path.insert(0, HERE)
 
-# CardForge's own ids a plugin may not take (the plugins that ship with it); only their names are needed
-SHIPPED_IDS = ['appletv', 'bbc', 'cbs', 'channel4', 'disney', 'hbomax', 'paramount', 'stan', 'wikisimpsons']
+# CardForge's own ids a plugin may not take (the plugins that ship with it: none at present); only their names are needed
+SHIPPED_IDS = []
 
 
 def main(argv):

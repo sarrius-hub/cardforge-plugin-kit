@@ -3,6 +3,18 @@
   "name": "CBS",
   "version": "1.0",
   "api": 1,
-  "provides": ["an image source: CBS"],
-  "permissions": ["network"]
+  "provides": [
+    "Finds episode pictures on CBS."
+  ],
+  "changes": [
+    {
+      "version": "1.0",
+      "items": [
+        "First version."
+      ]
+    }
+  ],
+  "permissions": [
+    "network"
+  ]
 }
